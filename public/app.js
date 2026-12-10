@@ -62,7 +62,9 @@ let generation = 0, speakSeq = 0, nextTimer, clockTimer, noticeTimer, speechTime
 let muted = saved('muted', false);
 let customTopic = '', useCustomTopic = false, personalities = {};
 let lineup = 'shared';
-let materials = [], topicChosen = false, materialJob = null;
+let materials = [], repositories = [], topicChosen = false, materialJob = null;
+let catalogPage = new AbortController();
+const catalogViews = new WeakMap();
 const projectTopic = '结合本场资料，讨论这个项目的技术栈：关键模块用了什么、为什么这样选，以及有哪些可行的替代方案？请引用具体文件说明依据。';
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const hasTts = Boolean(window.speechSynthesis && window.SpeechSynthesisUtterance);
@@ -210,6 +212,8 @@ function stopRecognition() {
   listening = false;
 }
 function clearLive() {
+  catalogPage.abort();
+  catalogPage = new AbortController();
   materialJob?.abort();
   materialJob = null;
   generation++;
@@ -245,29 +249,193 @@ function materialList(container, files, onRemove, panelId) {
   });
 }
 
-function showSessionMaterials(parent, id, files, status) {
-  if (!files?.length) {
+function catalogBrowser(catalog, id, onRemove) {
+  const row = el('div', 'material-row');
+  const details = el('details', 'material-detail catalog');
+  details.id = id;
+  const summary = el('summary', '', catalog.repository), counts = el('small');
+  summary.append(counts);
+  const search = el('input', 'setup-input catalog-search');
+  search.type = 'search';
+  search.placeholder = '按文件名或路径搜索';
+  search.setAttribute('aria-label', '搜索 ' + catalog.repository + ' 的文件');
+  const used = el('input');
+  used.type = 'checkbox';
+  const usedLabel = el('label', 'catalog-filter');
+  usedLabel.append(used, '仅看本场已用');
+  const status = el('p', 'repo-help'), pathsList = el('div', 'catalog-paths');
+  status.setAttribute('role', 'status');
+  const more = el('button', 'quiet-button', '显示更多文件');
+  more.type = 'button';
+  more.hidden = true;
+  const source = el('section', 'catalog-source');
+  const title = el('strong'), body = el('pre');
+  title.tabIndex = -1;
+  source.hidden = true;
+  source.append(title, body);
+  const tools = el('div', 'catalog-tools');
+  tools.append(search);
+  if (!onRemove) tools.append(usedLabel);
+  details.append(summary, tools, status, pathsList, more, source);
+  row.append(details);
+  const signal = catalogPage.signal;
+  let paths, loading = false, reading, shown = 60, accessed = new Set();
+
+  function renderPaths() {
+    if (!paths) return;
+    const needle = search.value.trim().toLowerCase();
+    const matches = paths.filter(name => (!used.checked || accessed.has(name)) && name.toLowerCase().includes(needle));
+    status.textContent = matches.length ? '匹配 ' + matches.length + ' 个文件' : '没有匹配的文件';
+    pathsList.replaceChildren();
+    for (const name of matches.slice(0, shown)) {
+      const button = el('button', 'catalog-path', name);
+      button.type = 'button';
+      button.onclick = () => openFile(name);
+      pathsList.append(button);
+    }
+    more.hidden = shown >= matches.length;
+  }
+  async function loadPaths() {
+    if (loading || paths) return;
+    loading = true;
+    status.textContent = '正在加载目录…';
+    try {
+      const result = await api('materials/catalog', {id: catalog.id}, signal);
+      paths = result.paths;
+      renderPaths();
+    } catch (e) {
+      if (!signal.aborted) {
+        const retry = el('button', 'quiet-button', '重试加载目录');
+        retry.type = 'button';
+        retry.onclick = loadPaths;
+        status.replaceChildren(e.message + ' ', retry);
+      }
+    } finally { loading = false; }
+  }
+  async function openFile(name) {
+    details.open = true;
+    reading?.abort();
+    const job = new AbortController();
+    reading = job;
+    source.hidden = false;
+    title.textContent = name;
+    title.focus({preventScroll: true});
+    title.scrollIntoView({block: 'nearest'});
+    body.textContent = '正在读取全文…';
+    try {
+      const result = await api('materials/source', {id: catalog.id, name}, AbortSignal.any([signal, job.signal]));
+      if (reading === job) {
+        body.textContent = result.text;
+        body.scrollTop = 0;
+      }
+    } catch (e) {
+      if (!job.signal.aborted && !signal.aborted) {
+        const retry = el('button', 'quiet-button', '重试读取');
+        retry.type = 'button';
+        retry.onclick = () => openFile(name);
+        body.replaceChildren(e.message + ' ', retry);
+      }
+    }
+  }
+  function updateReads(reads) {
+    accessed = new Set(reads.filter(f => f.repository === catalog.repository && f.revision === catalog.revision).map(f => f.name));
+    counts.textContent = catalog.revision.slice(0, 8) + ' · ' + catalog.count + ' 个文件可查' +
+        (onRemove ? '' : ' · 本场已用 ' + accessed.size + ' 个') + (catalog.skipped ? ' · 跳过 ' + catalog.skipped + ' 个' : '');
+    if (used.checked) renderPaths();
+  }
+  details.ontoggle = () => { if (details.open) loadPaths(); };
+  search.oninput = used.onchange = () => { shown = 60; renderPaths(); };
+  more.onclick = () => { shown += 60; renderPaths(); };
+  if (onRemove) {
+    const remove = el('button', 'quiet-button material-remove', '移除');
+    remove.type = 'button';
+    remove.setAttribute('aria-label', '移除仓库 ' + catalog.repository);
+    remove.onclick = () => { reading?.abort(); onRemove(); };
+    row.append(remove);
+  }
+  catalogViews.set(details, {openFile, updateReads});
+  updateReads([]);
+  return row;
+}
+
+function refreshMaterialStatus(id, status) {
+  const files = session.materials || [], catalogs = session.repositories || [], reads = session.repositoryReads || [];
+  if (!files.length && !catalogs.length) {
     status.textContent = '本场资料 0 份 · 队友仅能参考题目和发言';
     return;
   }
-  const link = el('a', 'material-citation', '查看队友可参考的 ' + files.length + ' 份资料');
+  const link = el('a', 'material-citation');
   link.href = '#' + id;
-  status.append(link);
+  const total = catalogs.reduce((n, catalog) => n + catalog.count, 0);
+  link.textContent = catalogs.length ? '仓库可查 ' + total + ' 个文件 · 本场已用 ' + reads.length + ' 个' + (files.length ? ' · 另有 ' + files.length + ' 份摘录' : '') :
+                                     '查看队友可参考的 ' + files.length + ' 份资料';
+  status.replaceChildren(link);
+  catalogs.forEach((catalog, i) => catalogViews.get(document.getElementById(id + '-catalog-' + i))?.updateReads(reads));
+}
+
+function showSessionMaterials(parent, id, status) {
+  const files = session.materials || [], catalogs = session.repositories || [];
+  if (!files.length && !catalogs.length) {
+    refreshMaterialStatus(id, status);
+    return;
+  }
   const panel = el('section', 'panel materials-panel');
   panel.id = id;
   panel.innerHTML = heading('book', '讨论资料');
   const list = el('div', 'material-list');
   materialList(list, files, null, id);
+  catalogs.forEach((catalog, i) => list.append(catalogBrowser(catalog, id + '-catalog-' + i)));
+  if (view === 'room') {
+    const legacy = new Map(files.filter(f => f.kind === 'repository').map(f => [f.repository + '@' + f.revision, f]));
+    for (const f of legacy.values()) {
+      if (catalogs.some(c => c.repository === f.repository && c.revision === f.revision)) continue;
+      const upgrade = el('div', 'catalog-upgrade');
+      const button = el('button', 'soft-button', '读取完整仓库');
+      button.type = 'button';
+      const note = el('p', 'repo-help', f.repository + ' 当前使用旧版摘录。');
+      note.setAttribute('role', 'status');
+      button.onclick = async () => {
+        const signal = catalogPage.signal, roomId = session.id;
+        button.disabled = true;
+        note.textContent = '正在读取 ' + f.repository + ' 的原提交…';
+        try {
+          const result = await api('materials/repository', {url: 'https://github.com/' + f.repository, revision: f.revision}, signal);
+          const updated = await api('sessions/' + encodeURIComponent(roomId) + '/repository', {id: result.catalog.id}, signal);
+          if (!signal.aborted && view === 'room' && session.id === roomId) {
+            // The old server-side turn was cancelled when the catalog was attached.
+            if (nextJob) {
+              generation++;
+              nextJob.abort();
+              nextJob = null;
+            }
+            accept(updated);
+            if (view === 'room' && !held) scheduleNext();
+          }
+        } catch (e) {
+          if (!signal.aborted) note.textContent = e.message;
+        } finally { button.disabled = false; }
+      };
+      upgrade.append(note, button);
+      panel.append(upgrade);
+    }
+  }
   panel.append(list);
   parent.append(panel);
+  refreshMaterialStatus(id, status);
 }
 
 function citedText(tag, cls, text, panelId) {
   const node = el(tag, cls);
-  const sources = (session?.materials || []).map((f, i) => ({
+  const excerpts = (session?.materials || []).map((f, i) => ({
     token: '[' + (f.kind === 'repository' ? f.repository + '/' : '') + f.name + ']',
     id: panelId + '-file-' + i,
   }));
+  const sources = [];
+  for (const f of session?.repositoryReads || []) {
+    const i = session.repositories.findIndex(c => c.repository === f.repository && c.revision === f.revision);
+    if (i >= 0) sources.push({token: '[' + f.repository + '/' + f.name + ']', id: panelId + '-catalog-' + i, name: f.name});
+  }
+  sources.push(...excerpts);
   let offset = 0;
   while (offset < text.length) {
     let next, at = text.length;
@@ -282,11 +450,15 @@ function citedText(tag, cls, text, panelId) {
     if (!next) break;
     const link = el('a', 'material-citation', next.token);
     link.href = '#' + next.id;
-    link.title = '查看本场导入的文件摘录';
+    link.title = next.name ? '打开仓库文件全文' : '查看本场导入的文件摘录';
     link.onclick = event => {
       const details = document.getElementById(next.id);
       if (!details) return;
       event.preventDefault();
+      if (next.name) {
+        catalogViews.get(details)?.openFile(next.name);
+        return;
+      }
       details.open = true;
       details.querySelector('summary').focus({preventScroll: true});
       details.scrollIntoView({block: 'nearest'});
@@ -355,10 +527,10 @@ function showLobby() {
           <p id="lineup-note" class="lineup-note" role="status" hidden></p><div id="roster"></div></section>
       <section class="panel materials-panel" id="material-setup">
         ${heading('book', '讨论资料（可选）')}
-        <p class="material-guide">添加 UTF-8 文档、源码或依赖清单。开场后，所选摘录会保存在本机；使用模型时，摘录会随讨论发送给模型。</p>
+        <p class="material-guide">导入仓库后，可以搜索目录、打开文件全文。队友会按问题检索仓库，相关片段和上传的资料摘录会随发言发送给模型。</p>
         <fieldset id="material-actions" aria-label="导入讨论资料"><div class="material-inputs">
           <div><label class="field-label" for="material-files">本地文件</label><input id="material-files" type="file" multiple></div>
-          <div><label class="field-label" for="material-repo-url">公开 GitHub 仓库</label><div class="repo-entry"><input id="material-repo-url" class="setup-input" type="text" inputmode="url" autocomplete="off" spellcheck="false" aria-describedby="repo-help" placeholder="https://github.com/owner/repo"><button id="import-repo" type="button" class="soft-button">导入仓库</button></div><p class="repo-help" id="repo-help">开场时会自动读取，也可先导入预览。</p></div>
+          <div><label class="field-label" for="material-repo-url">公开 GitHub 仓库</label><div class="repo-entry"><input id="material-repo-url" class="setup-input" type="text" inputmode="url" autocomplete="off" spellcheck="false" aria-describedby="repo-help" placeholder="https://github.com/owner/repo"><button id="import-repo" type="button" class="soft-button">导入仓库</button></div><p class="repo-help" id="repo-help">开场时自动导入，可先查看目录。每场最多 4 个仓库。</p></div>
         </div><div class="material-list" id="material-list"></div></fieldset>
         <p id="material-status" class="material-status" role="status"></p>
       </section></div>`;
@@ -380,7 +552,7 @@ function showLobby() {
   const input = $('#custom-topic');
   const repoInput = $('#material-repo-url');
   const repoHint = $('#topic-repo-hint');
-  const previewedRepos = new Set(materials.filter(f => f.repository).map(f => 'https://github.com/' + f.repository.toLowerCase()));
+  const previewedRepos = new Set(repositories.map(c => 'https://github.com/' + c.repository.toLowerCase()));
   let lastTopicRepo = '';
   function syncTopicRepo() {
     const url = useCustomTopic ? topicRepository(input.value) : '';
@@ -435,15 +607,22 @@ function showLobby() {
     importActions.disabled = starting || Boolean(materialJob);
   }
   function renderImports() {
-    materialList(importList, materials, index => {
-      materials.splice(index, 1);
-      if (!materials.length && !topicChosen && customTopic === projectTopic) {
+    function afterRemoval() {
+      if (!materials.length && !repositories.length && !topicChosen && customTopic === projectTopic) {
         customTopic = input.value = '';
         setTopicMode(false);
       }
       renderImports();
-      importStatus.textContent = materials.length ? '已选 ' + materials.length + ' 份资料。' : '已移除全部资料。';
+      importStatus.textContent = '已选 ' + repositories.length + ' 个仓库、' + materials.length + ' 份摘录。';
+    }
+    materialList(importList, materials, index => {
+      materials.splice(index, 1);
+      afterRemoval();
     });
+    repositories.forEach((catalog, i) => importList.append(catalogBrowser(catalog, 'setup-catalog-' + i, () => {
+      repositories.splice(i, 1);
+      afterRemoval();
+    })));
   }
   async function importMaterials(description, run) {
     if (materialJob) return false;
@@ -467,15 +646,24 @@ function showLobby() {
           length += f.text.length;
         }
       }
-      if (added.length && !topicChosen && !customTopic.trim()) {
+      if (result.catalog) {
+        const catalog = result.catalog;
+        const oldIndex = repositories.findIndex(c => c.repository.toLowerCase() === catalog.repository.toLowerCase());
+        if (oldIndex < 0 && repositories.length >= 4) throw new Error('本场最多可导入 4 个仓库，请先移除一个再试。');
+        if (oldIndex >= 0) repositories[oldIndex] = catalog;
+        else repositories.push(catalog);
+        materials = materials.filter(f => f.repository?.toLowerCase() !== catalog.repository.toLowerCase());
+        previewedRepos.add('https://github.com/' + catalog.repository.toLowerCase());
+      }
+      if ((result.catalog || added.length) && !topicChosen && !customTopic.trim()) {
         customTopic = input.value = projectTopic;
         setTopicMode(true);
       }
       renderImports();
-      importStatus.textContent = ['本次添加 ' + added.length + ' 份。', result.notice,
+      importStatus.textContent = [result.catalog ? '' : '本次添加 ' + added.length + ' 份。', result.notice,
         skipped.length ? '未加入：' + skipped.join('、') : ''].filter(Boolean).join(' ');
       // A repository can be fully skipped when the room is already at its limit.
-      const ready = added.length > 0 || materials.some(f => f.repository && f.repository === result.repository);
+      const ready = Boolean(result.catalog) || added.length > 0 || materials.some(f => f.repository && f.repository === result.repository);
       if (ready && result.repository) previewedRepos.add('https://github.com/' + result.repository.toLowerCase());
       return ready;
     } catch (e) {
@@ -504,7 +692,7 @@ function showLobby() {
       repoInput.focus();
       return false;
     }
-    const ready = await importMaterials('正在读取仓库的文档、依赖清单和源码…', signal =>
+    const ready = await importMaterials('正在建立仓库文件目录…', signal =>
       api('materials/repository', {url}, signal));
     if (ready) {
       repoInput.value = '';
@@ -576,13 +764,15 @@ function showLobby() {
         }
       }
       txt('#start', '正在进入…');
-      const options = {topicId: useCustomTopic ? 'custom' : topicId, durationMinutes: duration, personalities, lineup, materials};
+      const options = {topicId: useCustomTopic ? 'custom' : topicId, durationMinutes: duration, personalities, lineup, materials,
+                       repositories: repositories.map(c => c.id)};
       if (useCustomTopic) options.customTopic = input.value.trim();
       const s = await api('sessions', options);
       save('current', s.id);
       // The room now owns these excerpts. A new setup starts without them;
       // “再练一场” explicitly restores the selected room's materials.
       materials = [];
+      repositories = [];
       if (!topicChosen && customTopic === projectTopic) {
         customTopic = '';
         useCustomTopic = false;
@@ -677,7 +867,7 @@ function openSession(s) {
   txt('#room-title', s.topic.title);
   txt('#room-prompt', s.topic.prompt);
   $('#room-roster').append(roster());
-  showSessionMaterials($('.room-side'), 'room-materials', s.materials, $('#room-material-status'));
+  showSessionMaterials($('.room-side'), 'room-materials', $('#room-material-status'));
   $('#mic').disabled = !SR;
   txt('#speech-tip',
       SR ? '语音转为文字后可修改并发送。' : '当前浏览器不支持语音识别，可输入文字发言。');
@@ -775,11 +965,20 @@ function renderChat() {
 }
 function accept(s) {
   if (!session || s.id !== session.id || s.revision < session.revision) return false;
+  const previousCatalogs = session.repositories || [];
   session = s;
   if (s.status === 'finished') {
     if (view !== 'review') showReview();
-  } else
+  } else {
+    const catalogs = s.repositories || [];
+    if (catalogs.length !== previousCatalogs.length || catalogs.some((c, i) => c.id !== previousCatalogs[i].id)) {
+      $('#room-materials')?.remove();
+      showSessionMaterials($('.room-side'), 'room-materials', $('#room-material-status'));
+    } else if (catalogs.length) {
+      refreshMaterialStatus('room-materials', $('#room-material-status'));
+    }
     renderChat();
+  }
   return true;
 }
 function expired() {
@@ -1043,17 +1242,23 @@ function showReview() {
   txt('#review-topic',
       `${s.topic.title} · 我的发言 ${s.messages.filter(m => m.speakerId === 'user').length} 次`);
   txt('#summary', s.review?.summary || '讨论已结束，发言记录已保存。可以重新生成本场反馈。');
-  showSessionMaterials(main, 'review-materials', s.materials, $('#review-material-status'));
+  showSessionMaterials(main, 'review-materials', $('#review-material-status'));
   listen('#again', () => {
     lineup = s.lineup || 'shared';
     topicChosen = true;
-    materials = [...(s.materials || [])];
+    repositories = [...(s.repositories || [])];
+    materials = (s.materials || []).filter(f => !repositories.some(c => c.repository === f.repository && c.revision === f.revision));
     useCustomTopic = s.topic.id === 'custom';
     if (useCustomTopic) customTopic = s.topic.prompt;
     else topicId = s.topic.id;
     personalities = Object.fromEntries((s.teammates || []).map(t => [t.id, t.personality || '']));
     duration = s.durationMinutes;
     showLobby();
+    const legacy = materials.find(f => f.repository && !repositories.some(c => c.repository === f.repository));
+    if (legacy) {
+      $('#material-repo-url').value = 'https://github.com/' + legacy.repository;
+      $('#repo-help').textContent = '开场时将读取此仓库默认分支的最新提交。清空地址可继续使用原有摘录。';
+    }
   });
   const trans = $('#transcript');
   for (const msg of s.messages) trans.append(evidenceLine(msg));

@@ -452,6 +452,63 @@ main {
   overflow-wrap: anywhere;
 }
 
+.catalog-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 13px;
+  margin: 12px 0 6px;
+}
+
+.catalog-search {
+  flex: 1 1 13rem;
+  min-width: 0;
+}
+
+.catalog-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  cursor: pointer;
+}
+
+.catalog-paths {
+  display: grid;
+  max-height: 13rem;
+  overflow: auto;
+  margin-top: 5px;
+}
+
+.catalog-path {
+  border: 0;
+  border-bottom: 1px solid var(--line);
+  background: transparent;
+  padding: 7px 4px;
+  text-align: left;
+  color: var(--green);
+  font: 13px/1.5 ui-monospace, Consolas, monospace;
+  overflow-wrap: anywhere;
+}
+
+.catalog-path:hover, .catalog-path:focus-visible {
+  background: var(--bg);
+}
+
+.catalog-source {
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+
+.catalog-upgrade {
+  margin: 10px 0;
+}
+
+.catalog-upgrade button {
+  margin-top: 6px;
+}
+
 #review-materials {
   margin-top: 18px;
 }

@@ -7,8 +7,10 @@ import { config, createRoom, handleRoom, HttpError } from './lib/room.mjs';
 import { deepSeekOnly, getDeepSeekConfig, getMultiModelConfig } from './lib/providers.mjs';
 import { prepareUploads, MaterialError } from './lib/materials.mjs';
 import { importRepository } from './lib/repository.mjs';
+import { getRepositoryCorpus, getRepositoryFile, saveRepositoryCorpus } from './lib/repository-store.mjs';
 
 const publicDir = fileURLToPath(new URL('./public/', import.meta.url));
+let activeImport;
 const types = {
   '.html': 'text/html; charset=utf-8', '.css': 'text/css; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
@@ -45,6 +47,20 @@ async function readBody(req, maxBytes = 32_768) {
   }
 }
 
+async function importCatalog(url, revision) {
+  const key = JSON.stringify([url, revision]);
+  if (activeImport) {
+    if (activeImport.key === key) return activeImport.result;
+    throw new HttpError(429, '另一份仓库快照正在读取，请稍后重试。');
+  }
+  const result = importRepository(url, { revision }).then(imported => ({
+    catalog: saveRepositoryCorpus(imported), files: [], notice: imported.notice,
+  }));
+  activeImport = { key, result };
+  try { return await result; }
+  finally { activeImport = null; }
+}
+
 async function serveApi(req, res, path) {
   if (path === '/api/config' && req.method === 'GET') {
     if (deepSeekOnly) return json(res, { ...config, ...getDeepSeekConfig(), multiModel: null });
@@ -55,9 +71,9 @@ async function serveApi(req, res, path) {
     return json(res, prepareUploads(files));
   }
   if (path === '/api/materials/repository' && req.method === 'POST') {
-    const { url } = await readBody(req);
+    const { url, revision } = await readBody(req);
     try {
-      return json(res, await importRepository(url));
+      return json(res, await importCatalog(url, revision));
     } catch (error) {
       if ([400, 403, 404, 413, 422, 429, 502, 503, 504].includes(error.status)) {
         throw new HttpError(error.status, error.message);
@@ -65,8 +81,16 @@ async function serveApi(req, res, path) {
       throw new HttpError(502, '仓库读取失败，请检查 GitHub 连接或改为上传相关文件。');
     }
   }
+  if (path === '/api/materials/catalog' && req.method === 'POST') {
+    const { id } = await readBody(req);
+    return json(res, { paths: getRepositoryCorpus(id).entries.map(file => file.name) });
+  }
+  if (path === '/api/materials/source' && req.method === 'POST') {
+    const { id, name } = await readBody(req);
+    return json(res, getRepositoryFile(id, name));
+  }
   if (path === '/api/sessions' && req.method === 'POST') return json(res, createRoom(await readBody(req, 256 * 1024)), 201);
-  const match = /^\/api\/sessions\/([^/]+)(?:\/(turn|next|interrupt|finish))?$/.exec(path);
+  const match = /^\/api\/sessions\/([^/]+)(?:\/(turn|next|interrupt|finish|repository))?$/.exec(path);
   if (!match) throw new HttpError(404, '接口不存在。');
   const [, id, action] = match;
   if (!action && req.method === 'GET') return json(res, await handleRoom(id, 'read'));

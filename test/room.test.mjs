@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, readdir, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -23,8 +23,7 @@ async function fixture(t) {
   }
   t.after(async () => {
     await stop();
-    for (const file of await readdir(dir)) await unlink(join(dir, file));
-    await rmdir(dir);
+    await rm(dir, { recursive: true, force: true });
   });
   async function start(extraEnv = {}) {
     child = spawn(process.execPath, [entry], {
@@ -63,6 +62,51 @@ async function fixture(t) {
   }
   return { start, stop, call, create, dir };
 }
+
+test('整仓目录与源文件按提交保存，旧场次可以原地补全，已结束的记录保持原样', async t => {
+  const app = await fixture(t);
+  const repository = 'example/coverage';
+  const revision = 'a'.repeat(40);
+  const name = 'nested/worker.mjs';
+  const text = 'export const batchSize = 24;';
+  const input = { repository, revision, entries: [{ name: 'README.md', text: '项目说明' }, { name, text }], skipped: 1 };
+  const store = new URL('../lib/repository-store.mjs', import.meta.url).href;
+  const seed = `import {saveRepositoryCorpus} from ${JSON.stringify(store)};
+    import {readFileSync} from 'node:fs';
+    console.log(JSON.stringify(saveRepositoryCorpus(JSON.parse(readFileSync(0,'utf8')))))`;
+  const catalog = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', seed], {
+    env: { ...process.env, DATA_DIR: app.dir }, input: JSON.stringify(input), encoding: 'utf8', windowsHide: true,
+  }));
+  assert.equal(catalog.count, 2);
+  await app.start();
+  const params = { topicId: 'custom', customTopic: '请解释 nested/worker.mjs 的 batchSize。', durationMinutes: 10 };
+  const room = await app.call('/api/sessions', { ...params, repositories: [catalog.id] });
+  const path = '/api/sessions/' + room.id;
+  assert.deepEqual(room.repositories, [catalog]);
+  assert.deepEqual(room.repositoryReads, []);
+  assert.deepEqual((await app.call('/api/materials/catalog', { id: catalog.id })).paths, ['README.md', name]);
+  assert.deepEqual(await app.call('/api/materials/source', { id: catalog.id, name }), { name, text });
+  await assert.rejects(app.call('/api/materials/source', { id: catalog.id, name: '../.env' }), /HTTP 404/);
+  await assert.rejects(app.call('/api/sessions', { ...params, repositories: ['missing'] }), /HTTP 400/);
+  const spoken = await app.call(path + '/next', { revision: room.revision });
+  assert.ok(spoken.repositoryReads.some(file => file.name === name && file.revision === revision));
+  await app.stop();
+  await app.start();
+  assert.deepEqual((await app.call(path)).repositoryReads, spoken.repositoryReads);
+  assert.equal((await app.call('/api/materials/source', { id: catalog.id, name })).text, text);
+  const excerpt = { name: 'README.md', text: '项目说明', kind: 'repository', repository, revision };
+  const old = await app.call('/api/sessions', { ...params, materials: [excerpt] });
+  const oldPath = '/api/sessions/' + old.id;
+  const upgraded = await app.call(oldPath + '/repository', { id: catalog.id });
+  assert.deepEqual(upgraded.repositories, [catalog]);
+  assert.equal(upgraded.materials[0].text, excerpt.text);
+  assert.deepEqual(await app.call(oldPath + '/repository', { id: catalog.id }), upgraded);
+  const other = await app.call('/api/sessions', params);
+  const otherPath = '/api/sessions/' + other.id;
+  await assert.rejects(app.call(otherPath + '/repository', { id: catalog.id }), /HTTP 400/);
+  const finished = await app.call(otherPath + '/finish', {});
+  assert.deepEqual(await app.call(otherPath + '/repository', { id: catalog.id }), finished);
+});
 
 test('上传摘录按预览保存到房间，重启和复盘后仍可查看，后续房间互不共享', { timeout: 15000 }, async t => {
   const app = await fixture(t);

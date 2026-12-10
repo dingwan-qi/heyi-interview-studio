@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict';
-import test from 'node:test';
+import test, { after } from 'node:test';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
 
 // Keep this test worker independent of the user's local provider keys.
 process.env.HEYI_ENV_FILE = join(tmpdir(), 'heyi-unused-' + randomUUID() + '.env');
+const data = mkdtempSync(join(tmpdir(), 'heyi-coach-'));
+process.env.DATA_DIR = data;
+after(() => rmSync(data, {recursive: true, force: true}));
 
 async function loadCoach(configured) {
   const config = {
@@ -27,6 +31,7 @@ async function loadCoach(configured) {
 
 const { generateReview, generateTurn, topics } = await loadCoach(true);
 const unconfiguredCoach = await loadCoach(false);
+const { saveRepositoryCorpus } = await import('../lib/repository-store.mjs');
 const humanText = '我的建议是优先保障通行，再考虑覆盖人数。';
 const peerText = '两个标准冲突时要怎么取舍？';
 const session = {
@@ -264,4 +269,49 @@ test('本地资料演练引用实际清单并区分开发依赖，跳过预设�
   const followup = await generateTurn({session: local,speakerId:'zhou'});
   assert.match(followup, /开发依赖 vitest/);
   assert.match(followup, /\[example\/app\/package\.json\]/);
+});
+
+test('队友及复盘按本轮提问重选整仓正文，引用与实际传入模型的文件一致', async t => {
+  const name = 'lib/services/ledger.js';
+  const marker = 'export function settlePendingCredits() { return 417; }';
+  const repo = saveRepositoryCorpus({repository:'example/ledger', revision:'a'.repeat(40), skipped:0,
+    entries:[...Array.from({length: 45}, (_, i) => ({name:'docs/n' + i + '.md', text:'usage notes'})),
+      {name, text:'let credit = 1;\n'.repeat(3500) + marker}]});
+  const user = {id:'q1', speakerId:'user', text:'settlePendingCredits 如何处理未结算的余额？'};
+  const source = 'example/ledger/' + name;
+  const bank = {...session, repositories:[repo], materials:[materialSession.materials[0]], messages:[user]};
+  const requests = [];
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const input = JSON.parse(JSON.parse(init.body).messages[1].content);
+    requests.push(input.materials.filter(f => f.kind === 'repository').map(f => f.name));
+    assert.equal(input.repositories[0].count, 46);
+    assert.equal(input.repositories[0].previouslyRead, 0);
+    assert.ok(input.materials.some(f => f.kind === 'upload'));
+    assert.ok(input.materials.find(f => f.source === source).text.includes(marker));
+    assert.ok(input.materials.length < repo.count);
+    const citations = [{source, quote:marker}];
+    const out = input.speaker ? {speech:'函数直接返回了 417。', citations} : {
+      summary:'你询问了实现。', items:[{title:'追问代码行为', observation:'该函数有返回值。', suggestion:'可继续检查调用方。',
+        evidence:[{id:user.id, quote:'余额'}], citations}]};
+    return Response.json({choices:[{message:{content:JSON.stringify(out)}}]});
+  });
+  const reads = [];
+  const onRepositoryRead = files => {
+    assert.ok(files.every(f => f.revision === repo.revision && f.repository === repo.repository));
+    reads.push(files.map(f => f.name));
+  };
+  const turn = await generateTurn({session:bank, speakerId:'lin', onRepositoryRead});
+  assert.ok(turn.endsWith('[' + source + ']'));
+  const review = await generateReview({session:bank, onRepositoryRead});
+  assert.ok(review.items[0].observation.endsWith('[' + source + ']'));
+  assert.deepEqual(reads, requests);
+  const offline = await generateTurn({session:{...bank, mode:'demo'}, speakerId:'zhou', onRepositoryRead});
+  assert.ok(offline.includes('417'));
+  assert.deepEqual(reads.at(-1), [name]);
+  assert.equal(requests.length, 2);
+  const coverage = await generateTurn({session:{...bank, mode:'demo',
+    repositoryReads:[{repository:repo.repository, revision:repo.revision, name}],
+    messages:[{...user, text:'能看到多少文件？'}]}, speakerId:'lin', onRepositoryRead});
+  assert.match(coverage, /46 个.+取过 1 个文件/);
+  assert.equal(reads.length, 3);
 });
