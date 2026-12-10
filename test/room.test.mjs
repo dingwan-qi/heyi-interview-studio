@@ -64,6 +64,43 @@ async function fixture(t) {
   return { start, stop, call, create, dir };
 }
 
+test('上传摘录按预览保存到房间，重启和复盘后仍可查看，后续房间互不共享', { timeout: 15000 }, async t => {
+  const app = await fixture(t);
+  await app.start();
+  const text = '# 架构\r\n通过 SQLite 存储练习。\n' + '其他说明。'.repeat(1800);
+  const preview = await app.call('/api/materials/files', { files: [{ name: '架构.md', text }] });
+  assert.equal(preview.files[0].truncated, true);
+  assert.equal(preview.files[0].text.length, 6000);
+  assert.ok(preview.files[0].text.includes('\n通过 SQLite'));
+  const params = { topicId: 'custom', customTopic: '这里选 SQLite 合适吗？', durationMinutes: 10 };
+  const room = await app.call('/api/sessions', { ...params, materials: preview.files });
+  await app.stop();
+  await app.start();
+  const path = '/api/sessions/' + room.id;
+  assert.deepEqual((await app.call(path)).materials, preview.files);
+  assert.deepEqual((await app.call(path + '/finish', {})).materials, preview.files);
+  assert.deepEqual((await app.call('/api/sessions', params)).materials, []);
+});
+
+test('在上传和创建房间两处检查资料，拦截密钥、二进制、重复资料和超额文本', async t => {
+  const app = await fixture(t);
+  await app.start();
+  const endpoint = '/api/materials/files';
+  await assert.rejects(app.call(endpoint, { files: [{ name: 'notes.md', text: 'x'.repeat(6100) + '-----BEGIN PRIVATE KEY-----' }] }), /HTTP 400/);
+  await assert.rejects(app.call(endpoint, { files: [{ name: '源码.py', text: 'x\0y' }] }), /HTTP 400/);
+  await assert.rejects(app.call(endpoint, { files: [{ name: 'a.md', text: 'a'.repeat(256 * 1024 + 1) }] }), /HTTP 413/);
+  const params = { topicId: 'campus-budget', durationMinutes: 10 };
+  const note = { name: 'README.md', text: 'example', kind: 'upload' };
+  for (const files of [
+    [{ ...note, name: '.env' }], [note, note], [{ ...note, text: 'x'.repeat(6001) }],
+    [{ ...note, kind: 'repository', repository: 'example/repo', revision: 'invalid' }],
+    Array.from({ length: 6 }, (_, i) => ({ ...note, name: i + '.md', text: 'x'.repeat(6000) })),
+  ]) {
+    await assert.rejects(app.call('/api/sessions', { ...params, materials: files }), /HTTP 400/);
+  }
+  assert.ok(!(await readdir(app.dir)).some(name => name.endsWith('.json')));
+});
+
 test('准备页刷新密钥状态，三模型开场前检查配置并固定每位队友的模型', { timeout: 15000 }, async t => {
   const app = await fixture(t);
   const envFile = join(app.dir, '.env');

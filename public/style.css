@@ -308,6 +308,154 @@ main {
   margin-top: 22px;
 }
 
+.materials-panel {
+  min-width: 0;
+}
+
+.grid-lobby > .materials-panel {
+  grid-column: 1 / -1;
+}
+
+.materials-panel .section-heading {
+  margin-bottom: 12px;
+}
+
+.material-guide, .material-status {
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
+.material-guide {
+  margin-bottom: 16px;
+}
+
+.material-status:not(:empty) {
+  margin-top: 12px;
+}
+
+#material-actions {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+
+.material-inputs {
+  display: grid;
+  grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr);
+  align-items: start;
+  gap: 22px;
+}
+
+#material-files {
+  display: block;
+  width: 100%;
+  font: inherit;
+  font-size: 13px;
+  color: var(--muted);
+}
+
+#material-files::file-selector-button {
+  font: inherit;
+  font-weight: 600;
+  color: var(--green);
+  border: 1px solid var(--line);
+  background: #eef2e9;
+  border-radius: 9px;
+  padding: 10px 14px;
+  margin-right: 9px;
+  cursor: pointer;
+}
+
+.repo-entry {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.repo-entry input {
+  min-width: 0;
+  font-family: inherit;
+}
+
+.repo-entry button {
+  flex-shrink: 0;
+}
+
+.material-list:not(:empty) {
+  margin-top: 16px;
+  border-top: 1px solid var(--line);
+}
+
+.material-row {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 0;
+}
+
+.material-row + .material-row {
+  border-top: 1px solid var(--line);
+}
+
+.material-detail {
+  min-width: 0;
+  flex: 1;
+}
+
+.material-detail summary {
+  color: var(--green);
+  font-size: 14px;
+  font-weight: 620;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+
+.material-detail summary small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+  padding-left: 14px;
+}
+
+.material-detail pre {
+  max-height: 18rem;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--bg);
+  padding: 12px;
+  margin: 8px 0 0;
+  border-radius: 8px;
+  font: 12px/1.65 ui-monospace, Consolas, monospace;
+}
+
+.material-remove {
+  min-height: 34px;
+  flex-shrink: 0;
+}
+
+.material-citation {
+  color: var(--green);
+  text-decoration: underline;
+  text-underline-offset: .18em;
+  overflow-wrap: anywhere;
+}
+
+#review-materials {
+  margin-top: 18px;
+}
+
+@media (max-width: 720px) {
+  .material-inputs {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+}
+
 .panel {
   background: var(--surface);
   border: 1px solid var(--line);

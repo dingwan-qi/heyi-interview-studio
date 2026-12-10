@@ -62,6 +62,8 @@ let generation = 0, speakSeq = 0, nextTimer, clockTimer, noticeTimer, speechTime
 let muted = saved('muted', false);
 let customTopic = '', useCustomTopic = false, personalities = {};
 let lineup = 'shared';
+let materials = [], topicChosen = false, materialJob = null;
+const projectTopic = '结合本场资料，讨论这个项目的技术栈：关键模块用了什么、为什么这样选，以及有哪些可行的替代方案？请引用具体文件说明依据。';
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 const hasTts = Boolean(window.speechSynthesis && window.SpeechSynthesisUtterance);
 const shortRoles = {
@@ -208,6 +210,8 @@ function stopRecognition() {
   listening = false;
 }
 function clearLive() {
+  materialJob?.abort();
+  materialJob = null;
   generation++;
   clearTimeout(nextTimer);
   clearInterval(clockTimer);
@@ -217,6 +221,91 @@ function clearLive() {
   stopSpeech();
   interruptJob = null;
 }
+function materialList(container, files, onRemove, panelId) {
+  container.replaceChildren();
+  files.forEach((file, index) => {
+    const row = el('div', 'material-row');
+    const detail = el('details', 'material-detail');
+    if (panelId) detail.id = panelId + '-file-' + index;
+    const summary = el('summary', '', file.name);
+    const origin = file.kind === 'repository'
+        ? file.repository + (file.revision ? ' @ ' + file.revision.slice(0, 8) : '')
+        : '上传文件';
+    summary.append(el('small', '', origin + ' · ' + file.text.length + ' 字符' + (file.truncated ? ' · 已截取' : '')));
+    detail.append(summary, el('pre', '', file.text));
+    row.append(detail);
+    if (onRemove) {
+      const remove = el('button', 'quiet-button material-remove', '移除');
+      remove.type = 'button';
+      remove.setAttribute('aria-label', '移除 ' + file.name);
+      remove.onclick = () => onRemove(index);
+      row.append(remove);
+    }
+    container.append(row);
+  });
+}
+
+function showSessionMaterials(parent, id, files) {
+  if (!files?.length) return;
+  const panel = el('section', 'panel materials-panel');
+  panel.id = id;
+  panel.innerHTML = heading('book', '讨论资料');
+  const list = el('div', 'material-list');
+  materialList(list, files, null, id);
+  panel.append(list);
+  parent.append(panel);
+}
+
+function citedText(tag, cls, text, panelId) {
+  const node = el(tag, cls);
+  const sources = (session?.materials || []).map((f, i) => ({
+    token: '[' + (f.kind === 'repository' ? f.repository + '/' : '') + f.name + ']',
+    id: panelId + '-file-' + i,
+  }));
+  let offset = 0;
+  while (offset < text.length) {
+    let next, at = text.length;
+    for (const source of sources) {
+      const found = text.indexOf(source.token, offset);
+      if (found >= 0 && (found < at || (found === at && source.token.length > next.token.length))) {
+        at = found;
+        next = source;
+      }
+    }
+    node.append(text.slice(offset, at));
+    if (!next) break;
+    const link = el('a', 'material-citation', next.token);
+    link.href = '#' + next.id;
+    link.title = '查看本场导入的文件摘录';
+    link.onclick = event => {
+      const details = document.getElementById(next.id);
+      if (!details) return;
+      event.preventDefault();
+      details.open = true;
+      details.querySelector('summary').focus({preventScroll: true});
+      details.scrollIntoView({block: 'nearest'});
+    };
+    node.append(link);
+    offset = at + next.token.length;
+  }
+  return node;
+}
+
+async function readUploads(files) {
+  if (files.length > 12) throw new Error('请每次选择最多 12 份文件。');
+  if (files.some(f => f.size > 256 * 1024) || files.reduce((sum, f) => sum + f.size, 0) > 512 * 1024)
+    throw new Error('每份文本文件最多 256 KiB，每次上传总计最多 512 KiB。可先截取要讨论的部分。');
+  const decoder = new TextDecoder('utf-8', {fatal: true});
+  return Promise.all(files.map(async file => {
+    const bytes = await file.arrayBuffer();
+    try {
+      return {name: file.name, text: decoder.decode(bytes)};
+    } catch {
+      throw new Error(file.name + ' 无法按 UTF-8 文本读取，请先转换为纯文本。');
+    }
+  }));
+}
+
 function showLobby() {
   clearLive();
   view = 'lobby';
@@ -249,7 +338,17 @@ function showLobby() {
           <p class="field-label" id="duration-label">讨论时长</p><div class="durations" id="durations" role="group" aria-labelledby="duration-label"></div></section><section class="panel">${
       heading('users', '本场队友')}<div id="lineup-controls" class="topic-heading"><span class="field-label" id="lineup-label">队友模型</span>
           <div class="topic-switch" role="group" aria-labelledby="lineup-label"><button type="button" id="lineup-shared">共用模型</button><button type="button" id="lineup-multi">三种模型</button></div></div>
-          <p id="lineup-note" class="lineup-note" role="status" hidden></p><div id="roster"></div></section></div>`;
+          <p id="lineup-note" class="lineup-note" role="status" hidden></p><div id="roster"></div></section>
+      <section class="panel materials-panel" id="material-setup">
+        ${heading('book', '讨论资料（可选）')}
+        <p class="material-guide">添加 UTF-8 文档、源码或依赖清单。开场后，所选摘录会保存在本机；使用模型时，摘录会随讨论发送给模型。</p>
+        <fieldset id="material-actions" aria-label="导入讨论资料"><div class="material-inputs">
+          <div><label class="field-label" for="material-files">本地文件</label><input id="material-files" type="file" multiple></div>
+          <div><label class="field-label" for="material-repo-url">公开 GitHub 仓库</label><div class="repo-entry"><input id="material-repo-url" class="setup-input" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://github.com/owner/repo"><button id="import-repo" type="button" class="soft-button">导入仓库</button></div></div>
+        </div><div class="material-list" id="material-list"></div></fieldset>
+        <p id="material-status" class="material-status" role="status"></p>
+      </section></div>`;
+  let starting = false;
   const select = $('#topic');
   for (const t of config.topics) {
     const o = el('option', '', t.title);
@@ -263,10 +362,11 @@ function showLobby() {
     txt('#topic-prompt', config.topics.find(t => t.id === topicId).prompt);
   };
   prompt();
-  select.onchange = prompt;
+  select.onchange = () => { topicChosen = true; prompt(); };
   const input = $('#custom-topic');
   input.value = customTopic;
   input.oninput = () => {
+    topicChosen = true;
     customTopic = input.value;
     input.removeAttribute('aria-invalid');
     $('#custom-topic-error').hidden = true;
@@ -279,8 +379,8 @@ function showLobby() {
     $('#custom-topic-fields').hidden = !custom;
     if (focus) (custom ? input : select).focus();
   }
-  listen('#use-preset-topic', () => setTopicMode(false, true));
-  listen('#use-custom-topic', () => setTopicMode(true, true));
+  listen('#use-preset-topic', () => { topicChosen = true; setTopicMode(false, true); });
+  listen('#use-custom-topic', () => { topicChosen = true; setTopicMode(true, true); });
   setTopicMode(useCustomTopic);
   if (!config.durations.includes(duration)) duration = config.durations[0];
   for (const d of config.durations) {
@@ -297,6 +397,85 @@ function showLobby() {
   }
   $('#roster').append(roster(true));
   const multi = config.multiModel;
+  const importActions = $('#material-actions');
+  const importStatus = $('#material-status');
+  const importList = $('#material-list');
+  function updateStart() {
+    $('#start').disabled = starting || Boolean(materialJob) || (lineup === 'multi' && !multi?.ready);
+    importActions.disabled = starting || Boolean(materialJob);
+  }
+  function renderImports() {
+    materialList(importList, materials, index => {
+      materials.splice(index, 1);
+      if (!materials.length && !topicChosen && customTopic === projectTopic) {
+        customTopic = input.value = '';
+        setTopicMode(false);
+      }
+      renderImports();
+      importStatus.textContent = materials.length ? '已选 ' + materials.length + ' 份资料。' : '已移除全部资料。';
+    });
+  }
+  async function importMaterials(description, run) {
+    if (materialJob || starting) return;
+    const controller = new AbortController();
+    materialJob = controller;
+    importStatus.textContent = description;
+    updateStart();
+    try {
+      const result = await run(controller.signal);
+      if (controller.signal.aborted || !importActions.isConnected) return;
+      const added = [], skipped = [];
+      let length = materials.reduce((sum, f) => sum + f.text.length, 0);
+      for (const f of result.files) {
+        if (materials.some(m => m.name === f.name && m.repository === f.repository)) {
+          skipped.push(f.name + '（重复）');
+        } else if (materials.length >= 12 || length + f.text.length > 32000) {
+          skipped.push(f.name + '（超过本场 12 份或 32000 字符限额）');
+        } else {
+          materials.push(f);
+          added.push(f.name);
+          length += f.text.length;
+        }
+      }
+      if (added.length && !topicChosen && !customTopic.trim()) {
+        customTopic = input.value = projectTopic;
+        setTopicMode(true);
+      }
+      renderImports();
+      importStatus.textContent = ['本次添加 ' + added.length + ' 份。', result.notice,
+        skipped.length ? '未加入：' + skipped.join('、') : ''].filter(Boolean).join(' ');
+    } catch (e) {
+      if (!controller.signal.aborted) importStatus.textContent = e.message;
+    } finally {
+      if (materialJob === controller) {
+        materialJob = null;
+        if (importActions.isConnected) updateStart();
+      }
+    }
+  }
+  renderImports();
+  $('#material-files').onchange = event => {
+    const files = Array.from(event.target.files);
+    event.target.value = '';
+    if (files.length) importMaterials('正在读取文件…', async signal => {
+      const upload = await readUploads(files);
+      return api('materials/files', {files: upload}, signal);
+    });
+  };
+  function importRepo() {
+    const url = $('#material-repo-url').value.trim();
+    if (!url) {
+      importStatus.textContent = '请先粘贴公开 GitHub 仓库的地址。';
+      $('#material-repo-url').focus();
+      return;
+    }
+    importMaterials('正在读取仓库的文档、依赖清单和源码…', signal =>
+      api('materials/repository', {url}, signal));
+  }
+  listen('#import-repo', importRepo);
+  $('#material-repo-url').onkeydown = event => {
+    if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); importRepo(); }
+  };
   $('#lineup-controls').hidden = !multi;
   if (config.mode === 'demo') txt('#lineup-shared', '本地演练');
   function setLineup(value) {
@@ -322,13 +501,14 @@ function showLobby() {
     } else {
       $('#start').removeAttribute('aria-describedby');
     }
-    $('#start').disabled = blocked;
+    updateStart();
     updateHeader();
   }
   listen('#lineup-multi', () => setLineup('multi'));
   listen('#lineup-shared', () => setLineup('shared'));
   setLineup(lineup);
   listen('#start', async () => {
+    if (materialJob || starting) return;
     if (useCustomTopic && !input.value.trim()) {
       input.setAttribute('aria-invalid', 'true');
       input.setAttribute('aria-describedby', 'custom-topic-error');
@@ -337,20 +517,32 @@ function showLobby() {
       return;
     }
     const b = $('#start');
-    b.disabled = true;
+    starting = true;
+    updateStart();
+    $('#history-btn').disabled = true;
     $('#lineup-multi').disabled = $('#lineup-shared').disabled = true;
     txt('#start', '正在进入…');
     try {
-      const options = {topicId: useCustomTopic ? 'custom' : topicId, durationMinutes: duration, personalities, lineup};
+      const options = {topicId: useCustomTopic ? 'custom' : topicId, durationMinutes: duration, personalities, lineup, materials};
       if (useCustomTopic) options.customTopic = input.value.trim();
       const s = await api('sessions', options);
       save('current', s.id);
+      // The room now owns these excerpts. A new setup starts without them;
+      // “再练一场” explicitly restores the selected room's materials.
+      materials = [];
+      if (!topicChosen && customTopic === projectTopic) {
+        customTopic = '';
+        useCustomTopic = false;
+      }
       openSession(s);
     } catch (e) {
       toast(e.message);
-      b.disabled = false;
+      starting = false;
+      updateStart();
       $('#lineup-multi').disabled = $('#lineup-shared').disabled = false;
       b.innerHTML = `开始本场训练 ${ico('arrow', 17)}`;
+    } finally {
+      $('#history-btn').disabled = false;
     }
   });
 }
@@ -394,7 +586,8 @@ function evidenceLine(msg) {
             el('time', '',
                new Date(msg.at).toLocaleTimeString(
                    'zh-CN', {hour: '2-digit', minute: '2-digit', hour12: false}));
-  body.append(el('strong', '', who(msg.speakerId).name), time, el('p', 'bubble', msg.text));
+  body.append(el('strong', '', who(msg.speakerId).name), time,
+              citedText('p', 'bubble', msg.text, view === 'review' ? 'review-materials' : 'room-materials'));
   row.append(avatar(msg.speakerId), body);
   return row;
 }
@@ -428,6 +621,7 @@ function openSession(s) {
   txt('#room-title', s.topic.title);
   txt('#room-prompt', s.topic.prompt);
   $('#room-roster').append(roster());
+  showSessionMaterials($('.room-side'), 'room-materials', s.materials);
   $('#mic').disabled = !SR;
   txt('#speech-tip',
       SR ? '语音转为文字后可修改并发送。' : '当前浏览器不支持语音识别，可输入文字发言。');
@@ -793,8 +987,11 @@ function showReview() {
   txt('#review-topic',
       `${s.topic.title} · 我的发言 ${s.messages.filter(m => m.speakerId === 'user').length} 次`);
   txt('#summary', s.review?.summary || '讨论已结束，发言记录已保存。可以重新生成本场反馈。');
+  showSessionMaterials(main, 'review-materials', s.materials);
   listen('#again', () => {
     lineup = s.lineup || 'shared';
+    topicChosen = true;
+    materials = [...(s.materials || [])];
     useCustomTopic = s.topic.id === 'custom';
     if (useCustomTopic) customTopic = s.topic.prompt;
     else topicId = s.topic.id;
@@ -808,8 +1005,9 @@ function showReview() {
   const list = $('#items');
   for (const x of s.review?.items || []) {
     const article = el('article', 'review-item');
-    article.append(
-        el('h3', '', x.title), el('p', '', x.observation), el('p', 'advice', x.suggestion));
+    article.append(el('h3', '', x.title),
+        citedText('p', '', x.observation, 'review-materials'),
+        citedText('p', 'advice', x.suggestion, 'review-materials'));
     for (const id of x.evidenceIds || []) {
       const m = s.messages.find(v => v.id === id);
       if (!m) continue;

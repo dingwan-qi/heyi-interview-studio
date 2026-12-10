@@ -5,6 +5,8 @@ import { extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config, createRoom, handleRoom, HttpError } from './lib/room.mjs';
 import { deepSeekOnly, getDeepSeekConfig, getMultiModelConfig } from './lib/providers.mjs';
+import { prepareUploads, MaterialError } from './lib/materials.mjs';
+import { importRepository } from './lib/repository.mjs';
 
 const publicDir = fileURLToPath(new URL('./public/', import.meta.url));
 const types = {
@@ -19,7 +21,7 @@ function json(res, value, status = 200) {
   res.end(JSON.stringify(value));
 }
 
-async function readBody(req) {
+async function readBody(req, maxBytes = 32_768) {
   if (req.headers.origin && req.headers.origin !== `http://${req.headers.host}` && req.headers.origin !== `https://${req.headers.host}`) {
     throw new HttpError(403, '请在本应用页面发起请求。');
   }
@@ -27,10 +29,11 @@ async function readBody(req) {
     throw new HttpError(415, '请以 JSON 格式提交。');
   }
   let bytes = 0;
+  if (Number(req.headers['content-length']) > maxBytes) throw new HttpError(413, '请求内容过长。');
   const chunks = [];
   for await (const chunk of req) {
     bytes += chunk.length;
-    if (bytes > 32_768) throw new HttpError(413, '请求内容过长。');
+    if (bytes > maxBytes) throw new HttpError(413, '请求内容过长。');
     chunks.push(chunk);
   }
   try {
@@ -47,7 +50,22 @@ async function serveApi(req, res, path) {
     if (deepSeekOnly) return json(res, { ...config, ...getDeepSeekConfig(), multiModel: null });
     return json(res, { ...config, multiModel: getMultiModelConfig() });
   }
-  if (path === '/api/sessions' && req.method === 'POST') return json(res, createRoom(await readBody(req)), 201);
+  if (path === '/api/materials/files' && req.method === 'POST') {
+    const { files } = await readBody(req, 1100 * 1024);
+    return json(res, prepareUploads(files));
+  }
+  if (path === '/api/materials/repository' && req.method === 'POST') {
+    const { url } = await readBody(req);
+    try {
+      return json(res, await importRepository(url));
+    } catch (error) {
+      if ([400, 403, 404, 413, 422, 429, 502, 503, 504].includes(error.status)) {
+        throw new HttpError(error.status, error.message);
+      }
+      throw new HttpError(502, '仓库读取失败，请检查 GitHub 连接或改为上传相关文件。');
+    }
+  }
+  if (path === '/api/sessions' && req.method === 'POST') return json(res, createRoom(await readBody(req, 256 * 1024)), 201);
   const match = /^\/api\/sessions\/([^/]+)(?:\/(turn|next|interrupt|finish))?$/.exec(path);
   if (!match) throw new HttpError(404, '接口不存在。');
   const [, id, action] = match;
@@ -104,8 +122,9 @@ const server = createServer(async (req, res) => {
     if (path.startsWith('/api/')) await serveApi(req, res, path);
     else await serveFile(req, res, path);
   } catch (error) {
-    if (!(error instanceof HttpError)) console.error('请求处理失败', error.message);
-    if (!res.headersSent) json(res, { error: error instanceof HttpError ? error.message : '服务暂时遇到问题，请重试。' }, error.status || 500);
+    const expected = error instanceof HttpError || error instanceof MaterialError;
+    if (!expected) console.error('请求处理失败', error.message);
+    if (!res.headersSent) json(res, { error: expected ? error.message : '服务暂时遇到问题，请重试。' }, expected ? error.status : 500);
     else res.destroy();
   }
 });
