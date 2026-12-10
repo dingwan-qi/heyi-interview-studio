@@ -1,0 +1,13 @@
+{
+  "name": "heyi-interview-studio",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT",
+  "description": "合议 · AI 群面训练室",
+  "type": "module",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "start": "node --env-file-if-exists=.env server.mjs",
+    "test": "node --test"
+  }
+}

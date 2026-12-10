@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#f7f7f2">
+  <title>合议 · AI 群面训练室</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip" href="#main">跳到主要内容</a>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div class="brand"><span class="brand-symbol" aria-hidden="true"><i></i><i></i></span><strong>合议</strong><span class="brand-divider"></span><span class="brand-caption">AI 群面训练室</span></div>
+      <div class="top-actions"><button id="history-btn" class="link-button" type="button">历史复盘</button><span id="mode-pill" class="mode-pill" hidden></span></div>
+    </div>
+  </header>
+  <main id="main" tabindex="-1"><p class="loading">正在连接训练室…</p></main>
+  <div id="notice" role="status" aria-live="polite" class="toast" hidden><span></span><button type="button" aria-label="关闭提示">×</button></div>
+  <dialog id="finish-dialog" aria-labelledby="finish-title">
+    <h2 id="finish-title">结束本场讨论？</h2><p>结束后将根据本场发言生成复盘。</p>
+    <div class="dialog-actions"><button class="soft-button" id="keep-talking" type="button">继续讨论</button><button class="primary" id="confirm-finish" type="button">结束并复盘</button></div>
+  </dialog>
+</body>
+</html>
