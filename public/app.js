@@ -245,8 +245,14 @@ function materialList(container, files, onRemove, panelId) {
   });
 }
 
-function showSessionMaterials(parent, id, files) {
-  if (!files?.length) return;
+function showSessionMaterials(parent, id, files, status) {
+  if (!files?.length) {
+    status.textContent = '本场资料 0 份 · 队友仅能参考题目和发言';
+    return;
+  }
+  const link = el('a', 'material-citation', '查看队友可参考的 ' + files.length + ' 份资料');
+  link.href = '#' + id;
+  status.append(link);
   const panel = el('section', 'panel materials-panel');
   panel.id = id;
   panel.innerHTML = heading('book', '讨论资料');
@@ -306,6 +312,14 @@ async function readUploads(files) {
   }));
 }
 
+function topicRepository(text) {
+  // Only suggest a repository homepage, never send arbitrary links from the question.
+  const match = text.match(/(?<![\w/.%?=&-])https:\/\/github\.com\/([a-z0-9][a-z0-9-]{0,38})\/([a-z0-9_.-]{1,104})\/?(?![\w./%?#=&-])/i);
+  if (!match) return '';
+  const name = match[2].replace(/\.+$/, '').replace(/\.git$/i, '');
+  return name ? 'https://github.com/' + match[1] + '/' + name : '';
+}
+
 function showLobby() {
   clearLive();
   view = 'lobby';
@@ -334,7 +348,7 @@ function showLobby() {
       ico('down',
           16)}</div><p id="topic-prompt" class="prompt"></p></div>
           <div id="custom-topic-fields" hidden><textarea id="custom-topic" class="setup-input" rows="4" maxlength="2000" aria-label="自定义讨论题目" placeholder="输入你想讨论的问题，可以附上背景、限制条件或需要达成的目标。"></textarea>
-          <span class="field-error" id="custom-topic-error" role="alert" hidden>请输入讨论题目，再开始训练。</span></div>
+          <span class="field-error" id="custom-topic-error" role="alert" hidden>请输入讨论题目，再开始训练。</span><p class="material-guide" id="topic-repo-hint" hidden></p></div>
           <p class="field-label" id="duration-label">讨论时长</p><div class="durations" id="durations" role="group" aria-labelledby="duration-label"></div></section><section class="panel">${
       heading('users', '本场队友')}<div id="lineup-controls" class="topic-heading"><span class="field-label" id="lineup-label">队友模型</span>
           <div class="topic-switch" role="group" aria-labelledby="lineup-label"><button type="button" id="lineup-shared">共用模型</button><button type="button" id="lineup-multi">三种模型</button></div></div>
@@ -344,7 +358,7 @@ function showLobby() {
         <p class="material-guide">添加 UTF-8 文档、源码或依赖清单。开场后，所选摘录会保存在本机；使用模型时，摘录会随讨论发送给模型。</p>
         <fieldset id="material-actions" aria-label="导入讨论资料"><div class="material-inputs">
           <div><label class="field-label" for="material-files">本地文件</label><input id="material-files" type="file" multiple></div>
-          <div><label class="field-label" for="material-repo-url">公开 GitHub 仓库</label><div class="repo-entry"><input id="material-repo-url" class="setup-input" type="text" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://github.com/owner/repo"><button id="import-repo" type="button" class="soft-button">导入仓库</button></div></div>
+          <div><label class="field-label" for="material-repo-url">公开 GitHub 仓库</label><div class="repo-entry"><input id="material-repo-url" class="setup-input" type="text" inputmode="url" autocomplete="off" spellcheck="false" aria-describedby="repo-help" placeholder="https://github.com/owner/repo"><button id="import-repo" type="button" class="soft-button">导入仓库</button></div><p class="repo-help" id="repo-help">开场时会自动读取，也可先导入预览。</p></div>
         </div><div class="material-list" id="material-list"></div></fieldset>
         <p id="material-status" class="material-status" role="status"></p>
       </section></div>`;
@@ -364,12 +378,27 @@ function showLobby() {
   prompt();
   select.onchange = () => { topicChosen = true; prompt(); };
   const input = $('#custom-topic');
+  const repoInput = $('#material-repo-url');
+  const repoHint = $('#topic-repo-hint');
+  const previewedRepos = new Set(materials.filter(f => f.repository).map(f => 'https://github.com/' + f.repository.toLowerCase()));
+  let lastTopicRepo = '';
+  function syncTopicRepo() {
+    const url = useCustomTopic ? topicRepository(input.value) : '';
+    if (url !== lastTopicRepo && (!repoInput.value.trim() || repoInput.value === lastTopicRepo)) {
+      repoInput.value = previewedRepos.has(url.toLowerCase()) ? '' : url;
+    }
+    lastTopicRepo = url;
+    repoHint.hidden = !url || repoInput.value !== url;
+    repoHint.textContent = repoHint.hidden ? '' : '开场时将读取题目中的仓库 ' + url.slice('https://github.com/'.length) + '。';
+  }
+  repoInput.oninput = syncTopicRepo;
   input.value = customTopic;
   input.oninput = () => {
     topicChosen = true;
     customTopic = input.value;
     input.removeAttribute('aria-invalid');
     $('#custom-topic-error').hidden = true;
+    syncTopicRepo();
   };
   function setTopicMode(custom, focus = false) {
     useCustomTopic = custom;
@@ -377,6 +406,7 @@ function showLobby() {
     $('#use-custom-topic').setAttribute('aria-pressed', String(custom));
     $('#preset-topic-fields').hidden = custom;
     $('#custom-topic-fields').hidden = !custom;
+    syncTopicRepo();
     if (focus) (custom ? input : select).focus();
   }
   listen('#use-preset-topic', () => { topicChosen = true; setTopicMode(false, true); });
@@ -416,14 +446,14 @@ function showLobby() {
     });
   }
   async function importMaterials(description, run) {
-    if (materialJob || starting) return;
+    if (materialJob) return false;
     const controller = new AbortController();
     materialJob = controller;
     importStatus.textContent = description;
     updateStart();
     try {
       const result = await run(controller.signal);
-      if (controller.signal.aborted || !importActions.isConnected) return;
+      if (controller.signal.aborted || !importActions.isConnected) return false;
       const added = [], skipped = [];
       let length = materials.reduce((sum, f) => sum + f.text.length, 0);
       for (const f of result.files) {
@@ -444,8 +474,13 @@ function showLobby() {
       renderImports();
       importStatus.textContent = ['本次添加 ' + added.length + ' 份。', result.notice,
         skipped.length ? '未加入：' + skipped.join('、') : ''].filter(Boolean).join(' ');
+      // A repository can be fully skipped when the room is already at its limit.
+      const ready = added.length > 0 || materials.some(f => f.repository && f.repository === result.repository);
+      if (ready && result.repository) previewedRepos.add('https://github.com/' + result.repository.toLowerCase());
+      return ready;
     } catch (e) {
       if (!controller.signal.aborted) importStatus.textContent = e.message;
+      return false;
     } finally {
       if (materialJob === controller) {
         materialJob = null;
@@ -462,15 +497,20 @@ function showLobby() {
       return api('materials/files', {files: upload}, signal);
     });
   };
-  function importRepo() {
-    const url = $('#material-repo-url').value.trim();
+  async function importRepo() {
+    const url = repoInput.value.trim();
     if (!url) {
       importStatus.textContent = '请先粘贴公开 GitHub 仓库的地址。';
-      $('#material-repo-url').focus();
-      return;
+      repoInput.focus();
+      return false;
     }
-    importMaterials('正在读取仓库的文档、依赖清单和源码…', signal =>
+    const ready = await importMaterials('正在读取仓库的文档、依赖清单和源码…', signal =>
       api('materials/repository', {url}, signal));
+    if (ready) {
+      repoInput.value = '';
+      syncTopicRepo();
+    }
+    return ready;
   }
   listen('#import-repo', importRepo);
   $('#material-repo-url').onkeydown = event => {
@@ -518,11 +558,24 @@ function showLobby() {
     }
     const b = $('#start');
     starting = true;
+    const settings = $('.grid-lobby');
+    settings.inert = true;
     updateStart();
     $('#history-btn').disabled = true;
     $('#lineup-multi').disabled = $('#lineup-shared').disabled = true;
-    txt('#start', '正在进入…');
     try {
+      if (repoInput.value.trim()) {
+        txt('#start', '正在读取仓库…');
+        if (!(await importRepo())) {
+          if (settings.isConnected) {
+            settings.inert = false;
+            importStatus.tabIndex = -1;
+            importStatus.focus();
+          }
+          return;
+        }
+      }
+      txt('#start', '正在进入…');
       const options = {topicId: useCustomTopic ? 'custom' : topicId, durationMinutes: duration, personalities, lineup, materials};
       if (useCustomTopic) options.customTopic = input.value.trim();
       const s = await api('sessions', options);
@@ -537,11 +590,14 @@ function showLobby() {
       openSession(s);
     } catch (e) {
       toast(e.message);
-      starting = false;
-      updateStart();
-      $('#lineup-multi').disabled = $('#lineup-shared').disabled = false;
-      b.innerHTML = `开始本场训练 ${ico('arrow', 17)}`;
     } finally {
+      starting = false;
+      if (settings.isConnected) {
+        settings.inert = false;
+        updateStart();
+        $('#lineup-multi').disabled = $('#lineup-shared').disabled = false;
+        b.innerHTML = `开始本场训练 ${ico('arrow', 17)}`;
+      }
       $('#history-btn').disabled = false;
     }
   });
@@ -608,7 +664,7 @@ function openSession(s) {
   view = 'room';
   updateHeader();
   main.innerHTML =
-      `<div class="room-head"><div><h1 id="room-title"></h1><p>无领导小组讨论 · 1 位练习者与 3 位队友</p></div><div class="room-controls"><span class="timer" aria-label="剩余时间">${
+      `<div class="room-head"><div><h1 id="room-title"></h1><p>无领导小组讨论 · 1 位练习者与 3 位队友</p><p id="room-material-status"></p></div><div class="room-controls"><span class="timer" aria-label="剩余时间">${
           ico('clock',
               18)}<span id="clock"></span></span><button class="soft-button" id="end" type="button">结束讨论</button></div></div>
     <div class="room-grid"><section class="panel chat"><div class="chat-toolbar"><span class="signal-label"><i class="signal-dot"></i><span id="status" role="status"></span></span><button class="quiet-button" id="audio" type="button"></button></div><div id="messages" class="messages" role="log" aria-live="polite" aria-label="讨论记录"></div><form class="composer" id="composer"><label for="draft" class="field-label">我的发言</label><textarea id="draft" maxlength="2000" placeholder="输入观点，或点下方话筒发言…"></textarea><div class="composer-buttons"><div class="composer-left"><button type="button" class="soft-button" id="mic"></button><button type="button" class="quiet-button" id="hold"></button></div><button type="submit" class="primary" id="send">发送 ${
@@ -621,7 +677,7 @@ function openSession(s) {
   txt('#room-title', s.topic.title);
   txt('#room-prompt', s.topic.prompt);
   $('#room-roster').append(roster());
-  showSessionMaterials($('.room-side'), 'room-materials', s.materials);
+  showSessionMaterials($('.room-side'), 'room-materials', s.materials, $('#room-material-status'));
   $('#mic').disabled = !SR;
   txt('#speech-tip',
       SR ? '语音转为文字后可修改并发送。' : '当前浏览器不支持语音识别，可输入文字发言。');
@@ -978,7 +1034,7 @@ function showReview() {
   if (!history.some(v => v.id === s.id))
     save('history', [{id: s.id, title: s.topic.title, at: Date.now()}, ...history].slice(0, 50));
   main.innerHTML =
-      `<div class="page-head"><div><h1>本场复盘</h1><p id="review-topic"></p></div><button class="primary" id="again" type="button">再练一场 ${
+      `<div class="page-head"><div><h1>本场复盘</h1><p id="review-topic"></p><p id="review-material-status"></p></div><button class="primary" id="again" type="button">再练一场 ${
           ico('arrow',
               16)}</button></div><section class="panel review-top"><h2>讨论回顾</h2><p id="summary"></p></section><div class="review-grid"><section class="panel">${
           heading('quote', '发言反馈')}<div id="items"></div></section><section class="panel">${
@@ -987,7 +1043,7 @@ function showReview() {
   txt('#review-topic',
       `${s.topic.title} · 我的发言 ${s.messages.filter(m => m.speakerId === 'user').length} 次`);
   txt('#summary', s.review?.summary || '讨论已结束，发言记录已保存。可以重新生成本场反馈。');
-  showSessionMaterials(main, 'review-materials', s.materials);
+  showSessionMaterials(main, 'review-materials', s.materials, $('#review-material-status'));
   listen('#again', () => {
     lineup = s.lineup || 'shared';
     topicChosen = true;

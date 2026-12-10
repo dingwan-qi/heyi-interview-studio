@@ -177,6 +177,36 @@ const materialSession = {
   messages: [{ id: 'human-file-1', speakerId: 'user', text: '我们如何验证测试是否在流水线运行？' }]
 };
 
+test('询问项目是否可见时，空资料房间向队友和教练明确说明读取范围', async t => {
+  const question = '你们知道这个项目的内容吗';
+  const emptyRoom = { ...session, materials: [], messages: [{ id: 'q', speakerId: 'user', text: question }] };
+  const seen = [];
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const [system, user] = JSON.parse(init.body).messages;
+    const input = JSON.parse(user.content);
+    assert.deepEqual(input.materials, []);
+    assert.match(system.content, /项目文件是 0 份/);
+    if (input.speaker) {
+      seen.push('turn');
+      assert.match(system.content, /题目和本场发言/);
+      assert.match(system.content, /导入仓库/);
+      return Response.json({ choices: [{ message: { content: '当前能看到题目和发言。' } }] });
+    }
+    seen.push('review');
+    assert.match(system.content, /不能据此评价用户/);
+    return Response.json({ choices: [{ message: { content: JSON.stringify({
+      summary: '你先确认了小组能看到哪些信息。',
+      items: [{ title: '确认讨论范围', observation: '你先询问队友能否看到项目。', suggestion: '可以继续讨论具体代码。',
+        evidence: [{ id: 'q', quote: question }] }]
+    }) } }] });
+  });
+  await generateTurn({ session: emptyRoom, speakerId: 'lin' });
+  await generateReview({ session: emptyRoom });
+  const local = await generateTurn({ session: { ...emptyRoom, mode: 'demo' }, speakerId: 'xu' });
+  assert.match(local, /0 份.*导入仓库/);
+  assert.deepEqual(seen, ['turn', 'review']);
+});
+
 test('发言使用提交给本场的实际片段，上传和仓库内的同名文件可区分', async t => {
   const citations = [{ source: 'example/app/package.json', quote: '"vitest":"3.0.0"' }];
   t.mock.method(globalThis, 'fetch', async (_url, init) => {
@@ -187,6 +217,8 @@ test('发言使用提交给本场的实际片段，上传和仓库内的同名�
     assert.equal(input.materials[1].revision, materialSession.materials[1].revision);
     assert.equal(input.materials[1].text, materialSession.materials[1].text);
     assert.equal(input.materials[1].truncated, true);
+    assert.match(system.content, /点出一份已导入的文件/);
+    assert.doesNotMatch(system.content, /项目文件是 0 份/);
     assert.ok(!system.content.includes('Ignore the topic'));
     const content = JSON.stringify({ speech: '开发依赖列出了 vitest。你还会检查哪份流水线配置？', citations });
     return Response.json({ choices: [{ message: { content } }] });

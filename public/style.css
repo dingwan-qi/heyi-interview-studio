@@ -330,6 +330,13 @@ main {
   margin-bottom: 16px;
 }
 
+.repo-help, #topic-repo-hint {
+  margin: 6px 0 0;
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
 .material-status:not(:empty) {
   margin-top: 12px;
 }
