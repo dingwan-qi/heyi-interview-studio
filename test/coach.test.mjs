@@ -172,6 +172,39 @@ test('自定义题目离线开场和接话都可练习，常用性格产生不�
   assert.deepEqual((await generateReview({ session: practice })).items[0].evidenceIds, ['poem1']);
 });
 
+test('模型可连续搜索和读取本场仓库，补读原文可被引用', async t => {
+  const secretLine = 'return "found-on-demand";';
+  const prefix = 'first line\n'.repeat(1400);
+  const name = 'src/example.js';
+  const repo = saveRepositoryCorpus({repository:'example/tool-use', revision:'b'.repeat(40), skipped:0,
+    entries:[{name, text:prefix + secretLine + '\n' + prefix}]});
+  let count = 0;
+  const call = (id, fn, args) => ({id, type:'function', function:{name:fn, arguments:JSON.stringify(args)}});
+  t.mock.method(globalThis, 'fetch', async (_url, init) => {
+    const {messages, tools} = JSON.parse(init.body);
+    let message;
+    if (count === 0) {
+      assert.deepEqual(tools.map(t => t.function.name), ['search_repo', 'read_file']);
+      assert.ok(!JSON.parse(messages[1].content).materials[0].text.includes(secretLine));
+      message = {tool_calls:[call('find', 'search_repo', {query:'example.js'})]};
+    } else if (count === 1) {
+      assert.equal(JSON.parse(messages.at(-1).content).candidates[0].path, name);
+      message = {tool_calls:[call('read','read_file',{repository:repo.repository,path:name,offset:prefix.length}),
+        call('denied','read_file',{repository:'other/repo',path:name})]};
+    } else {
+      assert.equal(tools, undefined);
+      assert.ok(JSON.parse(messages.at(-2).content).text.startsWith(secretLine));
+      assert.ok(JSON.parse(messages.at(-1).content).error);
+      message = {content:JSON.stringify({speech:'这里返回一个字符串。', citations:[{source:repo.repository+'/'+name,quote:secretLine}]})};
+    }
+    count++;
+    return Response.json({choices:[{message}]});
+  });
+  const output = await generateTurn({session:{...session,repositories:[repo],messages:[]},speakerId:'lin'});
+  assert.match(output,/\[example\/tool-use\/src\/example\.js\]/);
+  assert.equal(count,3);
+});
+
 const materialSession = {
   ...session,
   materials: [
