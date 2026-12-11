@@ -5,9 +5,15 @@
   "license": "MIT",
   "description": "合议 · AI 群面训练室",
   "type": "module",
-  "engines": { "node": ">=22.13" },
+  "engines": {
+    "node": ">=22.13"
+  },
   "scripts": {
     "start": "node --env-file-if-exists=.env server.mjs",
     "test": "node --test"
+  },
+  "dependencies": {
+    "@langchain/core": "1.5.4",
+    "@langchain/langgraph": "1.7.8"
   }
 }

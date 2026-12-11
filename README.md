@@ -4,11 +4,12 @@
 
 ## 本地运行
 
-需要 Node.js 22.13 或更新版本，项目已在 Node.js 24 上验证。没有第三方运行依赖，首次克隆后可以直接启动：
+需要 Node.js 22.13 或更新版本，项目已在 Node.js 24 上验证。首次克隆后先安装锁文件中固定的依赖，再启动服务。
 
 ```sh
 git clone https://github.com/dingwan-qi/heyi-interview-studio.git
 cd heyi-interview-studio
+npm ci
 npm start
 ```
 
@@ -51,7 +52,8 @@ npm start
 
 ## 工程实现
 
-- `server.mjs` 提供本地 HTTP API 和静态页面。`lib/room.mjs` 负责房间计时、队友选择、发言次序和保存记录。每次提交带请求 ID，避免重试时重复记入同一发言；房间版本号用来丢弃打断前的旧回复。
+- `server.mjs` 提供本地 HTTP API 和静态页面。`lib/room.mjs` 负责计时、插话、版本检查和保存记录。每次提交带请求 ID，避免重试时重复记入同一发言；房间版本号用来丢弃打断前的旧回复。
+- `lib/discussion-graph.mjs` 使用 LangGraph.js 编排群面。继续讨论时先选择队友再生成发言，结束时走复盘分支。每次调用推进一个动作，跨请求恢复沿用房间文件。
 - `lib/coach.mjs` 包含题目、三类角色、本地规则和模型适配。复盘的每条建议对应具体消息 ID，界面可定位原话。校验能阻止引用不存在的原话；对原话的解读仍由练习者判断。
 - 浏览器端在 `public/`。文字模式可独立运行，语音输入与播报均由浏览器提供。
 
