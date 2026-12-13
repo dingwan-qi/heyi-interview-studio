@@ -1,3 +1,6 @@
+import {startLocalServices} from './lib/local-services.mjs';
+import {connectStorage,storageStatus} from './lib/database.mjs';
+import {warmVectors,vectorStatus} from './lib/vectors.mjs';
 import { createReadStream } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import { createServer } from 'node:http';
@@ -62,6 +65,9 @@ async function importCatalog(url, revision) {
 }
 
 async function serveApi(req, res, path) {
+  if (path === '/api/status' && req.method === 'GET') {
+    return json(res, {...storageStatus(), vectors:vectorStatus()});
+  }
   if (path === '/api/config' && req.method === 'GET') {
     if (deepSeekOnly) return json(res, { ...config, ...getDeepSeekConfig(), multiModel: null });
     return json(res, { ...config, multiModel: getMultiModelConfig() });
@@ -89,11 +95,24 @@ async function serveApi(req, res, path) {
     const { id, name } = await readBody(req);
     return json(res, getRepositoryFile(id, name));
   }
-  if (path === '/api/sessions' && req.method === 'POST') return json(res, createRoom(await readBody(req, 256 * 1024)), 201);
+  if (path === '/api/sessions' && req.method === 'POST') return json(res, await createRoom(await readBody(req, 256 * 1024)), 201);
   const match = /^\/api\/sessions\/([^/]+)(?:\/(turn|next|interrupt|finish|repository))?$/.exec(path);
   if (!match) throw new HttpError(404, '接口不存在。');
   const [, id, action] = match;
   if (!action && req.method === 'GET') return json(res, await handleRoom(id, 'read'));
+  if (action === 'next' && req.method === 'POST' && req.headers.accept === 'text/event-stream') {
+    const body = await readBody(req);
+    res.writeHead(200, {'Content-Type':'text/event-stream; charset=utf-8','Cache-Control':'no-store','X-Accel-Buffering':'no'});
+    res.flushHeaders();
+    const emit = value => { if (!res.destroyed) res.write('data: '+JSON.stringify(value)+'\n\n'); };
+    try {
+      const room = await handleRoom(id,action,body,emit);
+      emit({room});
+    } catch (error) {
+      emit({error:error instanceof HttpError ? error.message : '本轮生成失败，请重试。'});
+    }
+    return res.end();
+  }
   if (action && req.method === 'POST') return json(res, await handleRoom(id, action, await readBody(req)));
   throw new HttpError(405, '不支持此请求方法。');
 }
@@ -157,6 +176,14 @@ server.on('error', error => {
   console.error(error.code === 'EADDRINUSE' ? `端口 ${port} 已被占用，可通过 PORT 设置其他端口。` : error.message);
   process.exitCode = 1;
 });
+try {
+  await startLocalServices();
+  await connectStorage();
+  warmVectors();
+} catch (error) {
+  console.error('启动失败，请检查数据库连接与本地服务。',error.code || error.message);
+  process.exit(1);
+}
 server.listen(port, '127.0.0.1', () => {
   console.log(`AI 群面训练室 http://127.0.0.1:${server.address().port} （${config.mode === 'demo' ? '本地演示' : '模型'}模式）`);
 });

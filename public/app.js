@@ -950,8 +950,21 @@ function controls() {
   $('#draft').disabled = blocked || listening;
   $('.signal-dot').classList.toggle('active', listening || speaking || waiting);
 }
+function showMemory(parent) {
+  const memory=session.memory;
+  if (!memory?.summary) return;
+  let panel=parent.querySelector('.discussion-memory');
+  if (!panel) {
+    panel=el('details','panel discussion-memory');
+    panel.append(el('summary'),el('p','prompt'));
+    parent.append(panel);
+  }
+  panel.querySelector('summary').textContent='前 '+memory.through+' 条发言摘要';
+  panel.querySelector('p').textContent=memory.summary;
+}
 function renderChat() {
   if (view !== 'room') return;
+  showMemory($('.room-side'));
   const box = $('#messages');
   const bottom = box.scrollHeight - box.scrollTop - box.clientHeight < 48;
   const existing = new Set(Array.from(box.querySelectorAll('[data-msg]'), x => x.dataset.msg));
@@ -1033,6 +1046,45 @@ function scheduleNext(ms = 850, manual = false) {
     return;
   nextTimer = setTimeout(() => requestNext(manual), ms);
 }
+async function streamNext(controller,seq) {
+  const res = await fetch('/api/'+path('next'), {
+    method:'POST',headers:{'Content-Type':'application/json',Accept:'text/event-stream'},
+    body:JSON.stringify({revision:session.revision}),signal:controller.signal
+  });
+  if (!res.ok) throw Error((await res.json()).error || '请求失败');
+  let buffer='', preview, text='';
+  const remove = () => preview?.remove();
+  controller.signal.addEventListener('abort',remove,{once:true});
+  try {
+    for await (const chunk of res.body.pipeThrough(new TextDecoderStream())) {
+      buffer+=chunk;
+      const frames=buffer.split('\n\n');
+      buffer=frames.pop();
+      for (const frame of frames) {
+        if (!frame.startsWith('data: ')) continue;
+        const data=JSON.parse(frame.slice(6));
+        if (data.error) throw Error(data.error);
+        if (data.room) return data.room;
+        if (!data.delta || generation!==seq || controller.signal.aborted || view!=='room') continue;
+        const box=$('#messages');
+        const follow=box.scrollHeight-box.scrollTop-box.clientHeight<64;
+        if (!preview) {
+          box.querySelector('.empty')?.remove();
+          preview=evidenceLine({speakerId:data.speakerId,text:'',at:Date.now(),id:'draft'});
+          preview.querySelector('time').textContent='正在生成…';
+          box.append(preview);
+        }
+        text+=data.delta;
+        preview.querySelector('.bubble').textContent=text;
+        if (follow) box.scrollTop=box.scrollHeight;
+      }
+    }
+    throw Error('生成连接中断，请重试。');
+  } finally {
+    controller.signal.removeEventListener('abort',remove);
+    remove();
+  }
+}
 async function requestNext(manual) {
   if (interruptJob) await interruptJob;
   if (view !== 'room' || held || draft.trim() || finishing || sending || speaking || nextJob ||
@@ -1043,7 +1095,7 @@ async function requestNext(manual) {
   controls();
   const before = session.messages.at(-1)?.id;
   try {
-    const snapshot = await api(path('next'), {revision: session.revision}, controller.signal);
+    const snapshot = await streamNext(controller,seq);
     if (generation !== seq || !accept(snapshot) || view !== 'room') return;
     const msg = snapshot.messages.at(-1);
     if (msg && msg.id !== before && msg.speakerId !== 'user') {
@@ -1260,6 +1312,7 @@ function showReview() {
       $('#repo-help').textContent = '开场时将读取此仓库默认分支的最新提交。清空地址可继续使用原有摘录。';
     }
   });
+  showMemory(main);
   const trans = $('#transcript');
   for (const msg of s.messages) trans.append(evidenceLine(msg));
   if (!s.messages.length) trans.append(el('p', 'empty', '本场没有发言记录。'));

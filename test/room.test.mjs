@@ -60,7 +60,7 @@ async function fixture(t) {
     const room = await call('/api/sessions', { topicId: topics[0].id, durationMinutes: 10 });
     return { room, path: `/api/sessions/${room.id}` };
   }
-  return { start, stop, call, create, dir };
+  return { start, stop, call, create, dir, url: () => base };
 }
 
 test('整仓目录与源文件按提交保存，旧场次可以原地补全，已结束的记录保持原样', async t => {
@@ -351,4 +351,39 @@ test('复盘上游报错后可以只读恢复，明确重试才重新请求模�
   const reviewed = await app.call(`${path}/finish`, {});
   assert.deepEqual(reviewed.review.items[0].evidenceIds, [source.id]);
   assert.equal(attempts, 2);
+});
+
+test('真实 HTTP 流在生成结束前到达，插话后不提交预览草稿', {timeout:30000}, async t=>{
+  const app=await fixture(t);
+  let waiting;
+  const provider=createServer(async(req,res)=>{
+    let body='';
+    for await (const chunk of req) body+=chunk;
+    assert.equal(JSON.parse(body).stream,true);
+    res.writeHead(200,{'Content-Type':'text/event-stream'});
+    waiting=res;
+    res.write('data: '+JSON.stringify({choices:[{delta:{content:'第一段'}}]})+'\n\n');
+  });
+  provider.listen(0,'127.0.0.1');
+  await once(provider,'listening');
+  t.after(()=>{provider.closeAllConnections();provider.close();});
+  await app.start({LLM_BASE_URL:'http://127.0.0.1:'+provider.address().port,LLM_API_KEY:'test',LLM_MODEL:'fixture'});
+  const {path}=await app.create();
+  async function begin(revision){
+    const res=await fetch(app.url()+path+'/next',{method:'POST',headers:{'content-type':'application/json',accept:'text/event-stream'},
+      body:JSON.stringify({revision}),signal:AbortSignal.timeout(7000)});
+    const reader=res.body.pipeThrough(new TextDecoderStream()).getReader();
+    const first=await reader.read();
+    assert.match(first.value,/第一段/);
+    return reader;
+  }
+  const first=await begin(0);
+  assert.equal((await app.call(path)).messages.length,0);
+  const updated=await app.call(path+'/interrupt',{});
+  await first.read();
+  assert.equal((await app.call(path)).messages.length,0);
+  const second=await begin(updated.revision);
+  waiting.end('data: '+JSON.stringify({choices:[{delta:{content:'第二段'},finish_reason:'stop'}]})+'\n\ndata: [DONE]\n\n');
+  while (!(await second.read()).done) {}
+  assert.deepEqual((await app.call(path)).messages.map(m=>m.text),['第一段第二段']);
 });

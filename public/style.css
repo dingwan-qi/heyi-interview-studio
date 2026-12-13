@@ -1375,3 +1375,13 @@ dialog::backdrop {
   white-space: nowrap;
 }
 
+
+.discussion-memory summary {
+  cursor: pointer;
+  color: var(--ink);
+  font-weight: 650;
+  font-size: 15px;
+}
+.discussion-memory[open] summary { margin-bottom: 12px; }
+.discussion-memory .prompt { white-space: pre-wrap; overflow-wrap: anywhere; }
+main > .discussion-memory { margin-top: 16px; }
